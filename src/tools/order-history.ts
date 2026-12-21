@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { RohlikAPI } from "../rohlik-api.js";
 import { getCurrency } from "../locale.js";
+import { getOrderDate, getOrderTotal } from "../order-fields.js";
 
 export function createOrderHistoryTool(createRohlikAPI: () => RohlikAPI) {
   return {
@@ -31,8 +32,8 @@ export function createOrderHistoryTool(createRohlikAPI: () => RohlikAPI) {
         }
 
         const formatOrder = (order: any, index: number): string => {
-          const orderDate = order.deliveredAt || order.createdAt || 'Unknown date';
-          const totalPrice = order.totalPrice || order.price || 'Unknown price';
+          const orderDate = getOrderDate(order) ?? 'Unknown date';
+          const totalPrice = getOrderTotal(order) ?? 'Unknown price';
           const orderNumber = order.orderNumber || order.id || `Order ${index + 1}`;
           const status = order.status || 'Delivered';
           

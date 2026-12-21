@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { RohlikAPI } from "../rohlik-api.js";
+import { getItemQuantity, getItemUnitPrice } from "../order-fields.js";
+import { getCurrency } from "../locale.js";
 
 interface ProductFrequency {
   productId: string;
@@ -166,6 +168,7 @@ export function createMealSuggestionsTool(createRohlikAPI: () => RohlikAPI) {
             for (const product of products) {
               const productId = product.productId || product.id;
               const productName = product.productName || product.name;
+              const unitPrice = getItemUnitPrice(product);
 
               if (!productId || !productName) continue;
 
@@ -187,11 +190,11 @@ export function createMealSuggestionsTool(createRohlikAPI: () => RohlikAPI) {
               if (productMap.has(key)) {
                 const existing = productMap.get(key)!;
                 existing.frequency++;
-                existing.totalQuantity += (product.quantity || 1);
+                existing.totalQuantity += getItemQuantity(product);
 
-                if (product.price) {
+                if (unitPrice) {
                   const currentAvg = existing.averagePrice || 0;
-                  existing.averagePrice = (currentAvg * (existing.frequency - 1) + product.price) / existing.frequency;
+                  existing.averagePrice = (currentAvg * (existing.frequency - 1) + unitPrice) / existing.frequency;
                 }
               } else {
                 productMap.set(key, {
@@ -199,8 +202,8 @@ export function createMealSuggestionsTool(createRohlikAPI: () => RohlikAPI) {
                   productName,
                   brand: product.brand || '',
                   frequency: 1,
-                  totalQuantity: product.quantity || 1,
-                  averagePrice: product.price || 0,
+                  totalQuantity: getItemQuantity(product),
+                  averagePrice: unitPrice || 0,
                   category: categoryName
                 });
               }
@@ -245,7 +248,7 @@ export function createMealSuggestionsTool(createRohlikAPI: () => RohlikAPI) {
         const emoji = mealEmojis[meal_type] || "🛒";
         const formatItem = (item: ProductFrequency, index: number): string => {
           const brand = item.brand ? ` (${item.brand})` : '';
-          const avgPrice = item.averagePrice ? `${item.averagePrice.toFixed(2)} Kč` : 'N/A';
+          const avgPrice = item.averagePrice ? `${item.averagePrice.toFixed(2)} ${getCurrency()}` : 'N/A';
           const category = item.category ? ` • ${item.category}` : '';
 
           return `${index + 1}. ${item.productName}${brand}${category}
