@@ -203,7 +203,7 @@ Debug logs will appear in `~/Library/Logs/Claude/mcp-server-rohlik-local.log` (m
 
 ### Caching
 
-By default, the server logs in and out for every API operation. To reuse the login session and keep delivered orders on disk, set `ROHLIK_CACHE_DIR` to a writable directory:
+By default, the server logs in and out for every API operation. To reuse the login session and keep delivered orders and product categories on disk, set `ROHLIK_CACHE_DIR` to a writable directory:
 
 ```json
 "ROHLIK_CACHE_DIR": "/path/to/cache"

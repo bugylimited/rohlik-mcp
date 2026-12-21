@@ -10,6 +10,9 @@ src/
 ├── rohlik-api.ts         # API client with all HTTP calls
 ├── cache.ts              # Optional file cache (session, delivered orders)
 ├── order-fields.ts       # Field access for order API responses
+├── order-loader.ts       # Loads order details, reports missing orders
+├── meal-categories.ts    # Meal type to category mapping per region
+├── product-categories.ts # Product category type and helper
 ├── types.ts              # TypeScript type definitions
 └── tools/                # Individual MCP tools
     ├── search-products.ts

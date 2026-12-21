@@ -16,7 +16,7 @@ const CURRENCY_MAP: Record<string, string> = {
   'sezamo.ro': 'RON'
 };
 
-function getDomain(): string | undefined {
+export function getDomain(): string | undefined {
   return Object.keys(LOCALE_MAP).find(d => BASE_URL.includes(d));
 }
 

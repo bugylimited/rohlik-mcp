@@ -182,6 +182,8 @@ dinner → Maso, Ryby, Zelenina, Přílohy, Omáčky
 ...
 ```
 
+Knuspr.de and Gurkerl.at use the German category names. Kifli.hu and Sezamo.ro have no mapping yet.
+
 **Step 2: Historical Analysis**
 
 The MCP fetches your order history (configurable, default 20 orders) and:

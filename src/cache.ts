@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { ProductCategory } from './product-categories.js';
 
 export interface StoredSession {
   cookies: string;
@@ -9,10 +10,13 @@ export interface StoredSession {
   createdAt: number;
 }
 
+// Products can move to another category, so look them up again after this time
+const MAX_CATEGORY_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
 const SAFE_ORDER_ID = /^[A-Za-z0-9_-]+$/;
 
 /**
- * Small file cache for the login session and delivered orders.
+ * Small file cache for the login session, delivered orders and product categories.
  *
  * It lives on disk because stdio-to-HTTP wrappers may start a new process per
  * request. Entries are kept per account and region. The cache is best effort:
@@ -51,6 +55,23 @@ export class FileCache {
 
   async writeOrder(orderId: string, order: unknown): Promise<void> {
     if (SAFE_ORDER_ID.test(orderId)) await this.write(this.orderPath(orderId), order);
+  }
+
+  async readCategories(): Promise<Record<string, ProductCategory[]>> {
+    const stored = await this.read(this.categoriesPath());
+    const fresh = Date.now() - stored?.createdAt < MAX_CATEGORY_AGE_MS;
+    return fresh && stored.products ? stored.products : {};
+  }
+
+  async addCategories(products: Record<string, ProductCategory[]>): Promise<void> {
+    const stored = await this.read(this.categoriesPath());
+    const known = await this.readCategories();
+    const createdAt = Object.keys(known).length > 0 ? stored.createdAt : Date.now();
+    await this.write(this.categoriesPath(), { createdAt, products: { ...known, ...products } });
+  }
+
+  private categoriesPath(): string {
+    return join(this.dir, 'categories.json');
   }
 
   private sessionPath(): string {

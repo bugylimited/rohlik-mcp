@@ -2,10 +2,13 @@ import fetch from 'node-fetch';
 import { Product, SearchResult, CartContent, RohlikCredentials, RohlikAPIResponse, AccountData } from './types.js';
 import { getAcceptLanguage } from './locale.js';
 import { FileCache } from './cache.js';
+import { ProductCategory } from './product-categories.js';
 
 const BASE_URL = process.env.ROHLIK_BASE_URL || 'https://www.rohlik.cz';
 
 const AUTH_COOKIE = 'rhl_auth';
+
+const CATEGORY_BATCH_SIZE = 50;
 
 // Log in again after this time even if the stored session still looks valid
 const MAX_SESSION_AGE_MS = 6 * 60 * 60 * 1000;
@@ -95,7 +98,8 @@ export class RohlikAPI {
         });
       } else {
         await this.cache?.clearSession();
-        await this.logout();
+        // A failed logout must not replace the result of the operation
+        await this.logout().catch((error) => console.error('Logout failed:', error));
       }
     }
   }
@@ -177,6 +181,13 @@ export class RohlikAPI {
     if (this.sessionRestored && (response.status === 401 || !hasAuthCookie(this.sessionCookies))) {
       await this.startSession();
       return this.makeRequest<T>(url, options);
+    }
+
+    if (response.status === 429) {
+      throw new RohlikAPIError(
+        'HTTP 429: The service is limiting requests. Wait a few minutes before trying again.',
+        429
+      );
     }
 
     if (!response.ok) {
@@ -608,5 +619,32 @@ export class RohlikAPI {
       await this.cache?.writeOrder(orderId, order);
     }
     return order;
+  }
+
+  /**
+   * Get the category path of each product. Unknown products have an empty list.
+   * The endpoint is public, so no login is needed.
+   */
+  async getProductCategories(productIds: Array<string | number>): Promise<Map<string, ProductCategory[]>> {
+    const ids = [...new Set(productIds.map(String))];
+    const known = await this.cache?.readCategories() ?? {};
+    const missing = ids.filter((id) => !known[id]);
+    const loaded: Record<string, ProductCategory[]> = {};
+
+    for (let i = 0; i < missing.length; i += CATEGORY_BATCH_SIZE) {
+      const batch = missing.slice(i, i + CATEGORY_BATCH_SIZE);
+      const params = new URLSearchParams(batch.map((id) => ['products', id]));
+      const response = await this.makeRequest<any>(`/api/v1/products/categories?${params}`) as any;
+      if (!Array.isArray(response)) throw new RohlikAPIError('Unexpected response for product categories');
+
+      for (const id of batch) loaded[id] = [];
+      for (const product of response) {
+        loaded[product.productId] = (product.categories ?? [])
+          .map(({ id, name, level }: ProductCategory) => ({ id, name, level }));
+      }
+    }
+
+    if (missing.length > 0) await this.cache?.addCategories(loaded);
+    return new Map(ids.map((id) => [id, known[id] ?? loaded[id] ?? []]));
   }
 }
