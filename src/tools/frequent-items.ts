@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { RohlikAPI } from "../rohlik-api.js";
+import { describeMissingOrders, loadOrderDetails } from "../order-loader.js";
+import { getMainCategory } from "../product-categories.js";
 import { getItemQuantity, getItemUnitPrice, getOrderDate } from "../order-fields.js";
 import { getCurrency } from "../locale.js";
 
@@ -57,70 +59,55 @@ export function createFrequentItemsTool(createRohlikAPI: () => RohlikAPI) {
         const orders = Array.isArray(orderHistory) ? orderHistory : [orderHistory];
 
         // Step 2: Get detailed information for each order
+        const loadedOrders = await loadOrderDetails(api, orders);
+        const missingOrders = describeMissingOrders(loadedOrders);
+        const processedOrders = loadedOrders.details.length;
         const productMap = new Map<string, ProductFrequency>();
-        let processedOrders = 0;
         let totalProducts = 0;
 
-        for (const order of orders) {
-          try {
-            const orderId = order.id || order.orderNumber;
-            if (!orderId) continue;
+        for (const orderDetail of loadedOrders.details) {
+          const products = orderDetail.products || orderDetail.items || [];
+          const orderDate = getOrderDate(orderDetail);
 
-            const orderDetail = await api.getOrderDetail(String(orderId));
-            if (!orderDetail) continue;
+          for (const product of products) {
+            const productId = product.productId || product.id;
+            const productName = product.productName || product.name;
+            const unitPrice = getItemUnitPrice(product);
 
-            processedOrders++;
-            const products = orderDetail.products || orderDetail.items || [];
-            const orderDate = getOrderDate(orderDetail);
+            if (!productId || !productName) continue;
 
-            for (const product of products) {
-              const productId = product.productId || product.id;
-              const productName = product.productName || product.name;
-              const unitPrice = getItemUnitPrice(product);
+            totalProducts++;
+            const key = `${productId}`;
+            const existing = productMap.get(key);
 
-              if (!productId || !productName) continue;
+            if (existing) {
+              existing.frequency++;
+              existing.totalQuantity += getItemQuantity(product);
 
-              totalProducts++;
-              const key = `${productId}`;
-
-              // Extract category (use level 1 - mid-level category for grouping)
-              const categories = product.categories || [];
-              const mainCategory = categories.find((cat: any) => cat.level === 1) || categories[0];
-              const categoryName = mainCategory?.name || 'Uncategorized';
-              const categoryId = mainCategory?.id || 0;
-
-              if (productMap.has(key)) {
-                const existing = productMap.get(key)!;
-                existing.frequency++;
-                existing.totalQuantity += getItemQuantity(product);
-
-                // Update average price
-                if (unitPrice) {
-                  const currentAvg = existing.averagePrice || 0;
-                  existing.averagePrice = (currentAvg * (existing.frequency - 1) + unitPrice) / existing.frequency;
-                }
-
-                // Update last order date if newer
-                if (orderDate && (!existing.lastOrderDate || orderDate > existing.lastOrderDate)) {
-                  existing.lastOrderDate = orderDate;
-                }
-              } else {
-                productMap.set(key, {
-                  productId: String(productId),
-                  productName,
-                  brand: product.brand || '',
-                  frequency: 1,
-                  totalQuantity: getItemQuantity(product),
-                  lastOrderDate: orderDate,
-                  averagePrice: unitPrice || 0,
-                  category: categoryName,
-                  categoryId: categoryId
-                });
+              // Update average price
+              if (unitPrice) {
+                const currentAvg = existing.averagePrice || 0;
+                existing.averagePrice = (currentAvg * (existing.frequency - 1) + unitPrice) / existing.frequency;
               }
+
+              // Update last order date if newer
+              if (orderDate && (!existing.lastOrderDate || orderDate > existing.lastOrderDate)) {
+                existing.lastOrderDate = orderDate;
+              }
+            } else {
+              const mainCategory = getMainCategory(product.categories || []);
+              productMap.set(key, {
+                productId: String(productId),
+                productName,
+                brand: product.brand || '',
+                frequency: 1,
+                totalQuantity: getItemQuantity(product),
+                lastOrderDate: orderDate,
+                averagePrice: unitPrice || 0,
+                category: mainCategory?.name,
+                categoryId: mainCategory?.id
+              });
             }
-          } catch (error) {
-            // Skip orders that fail to load
-            console.error(`Failed to process order: ${error}`);
           }
         }
 
@@ -134,13 +121,30 @@ export function createFrequentItemsTool(createRohlikAPI: () => RohlikAPI) {
             content: [
               {
                 type: "text" as const,
-                text: `Analyzed ${processedOrders} orders but found no products. This might be due to API changes or data format issues.`
+                text: `Analyzed ${processedOrders} orders but found no products. This might be due to API changes or data format issues.${missingOrders}`
               }
             ]
           };
         }
 
-        // Step 4: Group by category
+        // Step 4: Look up missing categories. The result is still useful without them.
+        const shownProducts = show_categories ? Array.from(productMap.values()) : sortedProducts;
+        const uncategorized = shownProducts.filter(product => !product.category);
+
+        if (uncategorized.length > 0) {
+          try {
+            const categoriesById = await api.getProductCategories(uncategorized.map(product => product.productId));
+            for (const product of uncategorized) {
+              const mainCategory = getMainCategory(categoriesById.get(product.productId) ?? []);
+              product.category = mainCategory?.name;
+              product.categoryId = mainCategory?.id;
+            }
+          } catch (error) {
+            console.error('Failed to load product categories:', error);
+          }
+        }
+
+        // Step 5: Group by category
         const categoryMap = new Map<number, CategoryStats>();
 
         for (const product of Array.from(productMap.values())) {
@@ -163,12 +167,12 @@ export function createFrequentItemsTool(createRohlikAPI: () => RohlikAPI) {
           category.products.sort((a, b) => b.frequency - a.frequency);
         }
 
-        // Step 5: Format output
+        // Step 6: Format output
         const formatItem = (item: ProductFrequency, index: number, showCategory: boolean = false): string => {
           const brand = item.brand ? ` (${item.brand})` : '';
           const avgPrice = item.averagePrice ? `${item.averagePrice.toFixed(2)} ${getCurrency()}` : 'N/A';
           const lastOrder = item.lastOrderDate ? new Date(item.lastOrderDate).toLocaleDateString() : 'N/A';
-          const category = showCategory && item.category ? ` • ${item.category}` : '';
+          const category = showCategory ? ` • ${item.category || 'Uncategorized'}` : '';
 
           return `${index + 1}. ${item.productName}${brand}${category}
    📊 ${item.frequency}× orders • ${item.totalQuantity} units • 💰 Avg: ${avgPrice} • 📅 Last: ${lastOrder}
@@ -178,7 +182,7 @@ export function createFrequentItemsTool(createRohlikAPI: () => RohlikAPI) {
         // Build overall top items section
         let output = `🛒 MOST FREQUENTLY PURCHASED ITEMS
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-📈 Analysis: ${processedOrders} orders • ${totalProducts} total items
+📈 Analysis: ${processedOrders} orders • ${totalProducts} total items${missingOrders}
 
 🏆 TOP ${sortedProducts.length} OVERALL:
 

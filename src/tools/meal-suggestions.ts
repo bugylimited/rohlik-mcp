@@ -1,5 +1,8 @@
 import { z } from "zod";
 import { RohlikAPI } from "../rohlik-api.js";
+import { getMealCategories, MealType } from "../meal-categories.js";
+import { describeMissingOrders, loadOrderDetails } from "../order-loader.js";
+import { getMainCategory, ProductCategory } from "../product-categories.js";
 import { getItemQuantity, getItemUnitPrice } from "../order-fields.js";
 import { getCurrency } from "../locale.js";
 
@@ -12,79 +15,6 @@ interface ProductFrequency {
   averagePrice?: number;
   category?: string;
 }
-
-// Category mappings for different meal types
-const MEAL_CATEGORY_MAPPINGS: Record<string, string[]> = {
-  breakfast: [
-    "Pekárna",
-    "Mléko a mléčné nápoje",
-    "Müsli a cereálie",
-    "Džemy a pomazánky",
-    "Ovoce",
-    "Med",
-    "Máslo a tuky",
-    "Vejce"
-  ],
-  lunch: [
-    "Maso a drůbež",
-    "Zelenina",
-    "Přílohy",
-    "Těstoviny",
-    "Rýže",
-    "Omáčky a dresinky",
-    "Polévky",
-    "Luštěniny"
-  ],
-  dinner: [
-    "Maso a drůbež",
-    "Ryby a mořské plody",
-    "Zelenina",
-    "Přílohy",
-    "Těstoviny",
-    "Rýže",
-    "Brambory",
-    "Omáčky a dresinky"
-  ],
-  snack: [
-    "Sladkosti",
-    "Ovoce",
-    "Ořechy a semínka",
-    "Jogurty",
-    "Sýry",
-    "Chipsy a krekry",
-    "Tyčinky"
-  ],
-  baking: [
-    "Mouka a směsi",
-    "Cukr a sladidla",
-    "Pečení a vaření",
-    "Čokoláda a kakao",
-    "Ořechy a semínka",
-    "Vejce",
-    "Máslo a tuky",
-    "Droždí a kypřidla"
-  ],
-  drinks: [
-    "Nápoje",
-    "Káva",
-    "Čaj",
-    "Mléko a mléčné nápoje",
-    "Džusy a smoothies",
-    "Minerální vody",
-    "Pivo",
-    "Víno"
-  ],
-  healthy: [
-    "Bio produkty",
-    "Zdravá výživa",
-    "Bezlepkové",
-    "Veganské",
-    "Ovoce",
-    "Zelenina",
-    "Ořechy a semínka",
-    "Luštěniny"
-  ]
-};
 
 export function createMealSuggestionsTool(createRohlikAPI: () => RohlikAPI) {
   return {
@@ -104,7 +34,7 @@ export function createMealSuggestionsTool(createRohlikAPI: () => RohlikAPI) {
       }
     },
     handler: async (args: {
-      meal_type: keyof typeof MEAL_CATEGORY_MAPPINGS;
+      meal_type: MealType;
       items_count?: number;
       orders_to_analyze?: number;
       prefer_frequent?: boolean;
@@ -119,20 +49,21 @@ export function createMealSuggestionsTool(createRohlikAPI: () => RohlikAPI) {
       try {
         const api = createRohlikAPI();
 
-        // Get relevant categories for this meal type
-        const relevantCategories = MEAL_CATEGORY_MAPPINGS[meal_type];
+        const mealCategories = getMealCategories(meal_type);
 
-        if (!relevantCategories || relevantCategories.length === 0) {
+        if (!mealCategories) {
           return {
             content: [
               {
                 type: "text" as const,
-                text: `Unknown meal type: ${meal_type}. Available types: breakfast, lunch, dinner, snack, baking, drinks, healthy`
+                text: "Meal suggestions are not available for this region yet. Use get_frequent_items to see what you buy most often."
               }
             ],
             isError: true
           };
         }
+
+        const relevantCategories = mealCategories.categories;
 
         // Fetch order history
         const orderHistory = await api.getOrderHistory(orders_to_analyze);
@@ -150,66 +81,56 @@ export function createMealSuggestionsTool(createRohlikAPI: () => RohlikAPI) {
 
         const orders = Array.isArray(orderHistory) ? orderHistory : [orderHistory];
 
+        const loadedOrders = await loadOrderDetails(api, orders);
+        const missingOrders = describeMissingOrders(loadedOrders);
+        const processedOrders = loadedOrders.details.length;
+        const items = loadedOrders.details.flatMap(order => order.products || order.items || []);
+
+        // Order items usually have no categories, so look up the missing ones
+        const uncategorizedIds = items
+          .filter(item => !item.categories?.length)
+          .map(item => item.productId || item.id)
+          .filter(Boolean);
+        const categoriesById = uncategorizedIds.length > 0
+          ? await api.getProductCategories(uncategorizedIds)
+          : new Map<string, ProductCategory[]>();
+
         // Analyze products from relevant categories
         const productMap = new Map<string, ProductFrequency>();
-        let processedOrders = 0;
 
-        for (const order of orders) {
-          try {
-            const orderId = order.id || order.orderNumber;
-            if (!orderId) continue;
+        for (const product of items) {
+          const productId = product.productId || product.id;
+          const productName = product.productName || product.name;
+          const unitPrice = getItemUnitPrice(product);
 
-            const orderDetail = await api.getOrderDetail(String(orderId));
-            if (!orderDetail) continue;
+          if (!productId || !productName) continue;
 
-            processedOrders++;
-            const products = orderDetail.products || orderDetail.items || [];
+          const categories: ProductCategory[] = product.categories?.length
+            ? product.categories
+            : categoriesById.get(String(productId)) ?? [];
+          if (!mealCategories.matches(categories.map(cat => cat.name), relevantCategories)) continue;
 
-            for (const product of products) {
-              const productId = product.productId || product.id;
-              const productName = product.productName || product.name;
-              const unitPrice = getItemUnitPrice(product);
+          const key = `${productId}`;
+          const existing = productMap.get(key);
 
-              if (!productId || !productName) continue;
+          if (existing) {
+            existing.frequency++;
+            existing.totalQuantity += getItemQuantity(product);
 
-              // Extract category
-              const categories = product.categories || [];
-              const mainCategory = categories.find((cat: any) => cat.level === 1) || categories[0];
-              const categoryName = mainCategory?.name || '';
-
-              // Check if this product belongs to relevant categories
-              const isRelevant = relevantCategories.some(cat =>
-                categoryName.toLowerCase().includes(cat.toLowerCase()) ||
-                cat.toLowerCase().includes(categoryName.toLowerCase())
-              );
-
-              if (!isRelevant) continue;
-
-              const key = `${productId}`;
-
-              if (productMap.has(key)) {
-                const existing = productMap.get(key)!;
-                existing.frequency++;
-                existing.totalQuantity += getItemQuantity(product);
-
-                if (unitPrice) {
-                  const currentAvg = existing.averagePrice || 0;
-                  existing.averagePrice = (currentAvg * (existing.frequency - 1) + unitPrice) / existing.frequency;
-                }
-              } else {
-                productMap.set(key, {
-                  productId: String(productId),
-                  productName,
-                  brand: product.brand || '',
-                  frequency: 1,
-                  totalQuantity: getItemQuantity(product),
-                  averagePrice: unitPrice || 0,
-                  category: categoryName
-                });
-              }
+            if (unitPrice) {
+              const currentAvg = existing.averagePrice || 0;
+              existing.averagePrice = (currentAvg * (existing.frequency - 1) + unitPrice) / existing.frequency;
             }
-          } catch (error) {
-            console.error(`Failed to process order: ${error}`);
+          } else {
+            productMap.set(key, {
+              productId: String(productId),
+              productName,
+              brand: product.brand || '',
+              frequency: 1,
+              totalQuantity: getItemQuantity(product),
+              averagePrice: unitPrice || 0,
+              category: getMainCategory(categories)?.name
+            });
           }
         }
 
@@ -218,7 +139,7 @@ export function createMealSuggestionsTool(createRohlikAPI: () => RohlikAPI) {
             content: [
               {
                 type: "text" as const,
-                text: `No items found for ${meal_type} in your order history. Try a different meal type or check if you have enough order history.`
+                text: `No items found for ${meal_type} in your order history. Try a different meal type or check if you have enough order history.${missingOrders}`
               }
             ]
           };
@@ -257,7 +178,7 @@ export function createMealSuggestionsTool(createRohlikAPI: () => RohlikAPI) {
 
         const output = `${emoji} ${meal_type.toUpperCase()} SUGGESTIONS
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-📈 Analyzed ${processedOrders} orders • Found ${productMap.size} relevant items
+📈 Analyzed ${processedOrders} orders • Found ${productMap.size} relevant items${missingOrders}
 🎯 Relevant categories: ${relevantCategories.slice(0, 5).join(", ")}${relevantCategories.length > 5 ? '...' : ''}
 
 ${prefer_frequent ? '🏆 TOP ITEMS YOU FREQUENTLY ORDER:' : '📦 SUGGESTED ITEMS:'}

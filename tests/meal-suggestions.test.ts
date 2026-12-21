@@ -336,14 +336,15 @@ describe('meal-suggestions: data transformation', () => {
 
       const mockAPI = {
         getOrderHistory: vi.fn().mockResolvedValue(orders),
-        getOrderDetail: vi.fn().mockResolvedValue(orderDetails[0])
+        getOrderDetail: vi.fn().mockResolvedValue(orderDetails[0]),
+        getProductCategories: vi.fn().mockResolvedValue(new Map())
       };
 
       const tool = createMealSuggestionsTool(() => mockAPI as any);
       const result = await tool.handler({ meal_type: 'breakfast' });
 
-      // Should complete without crashing
-      expect(result.content[0].type).toBe('text');
+      // A product without a category does not belong to any meal
+      expect(result.content[0].text).toContain('No items found for breakfast');
     });
 
     it('should handle orders that fail to load', async () => {
