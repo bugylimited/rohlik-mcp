@@ -1,8 +1,14 @@
 import fetch from 'node-fetch';
 import { Product, SearchResult, CartContent, RohlikCredentials, RohlikAPIResponse, AccountData } from './types.js';
 import { getAcceptLanguage } from './locale.js';
+import { FileCache } from './cache.js';
 
 const BASE_URL = process.env.ROHLIK_BASE_URL || 'https://www.rohlik.cz';
+
+const AUTH_COOKIE = 'rhl_auth';
+
+// Log in again after this time even if the stored session still looks valid
+const MAX_SESSION_AGE_MS = 6 * 60 * 60 * 1000;
 
 export class RohlikAPIError extends Error {
   constructor(message: string, public status?: number) {
@@ -42,16 +48,83 @@ export function mergeSetCookies(cookieHeader: string, setCookies: string[]): str
   return [...jar].map(([name, value]) => `${name}=${value}`).join('; ');
 }
 
+function hasAuthCookie(cookieHeader: string): boolean {
+  return cookieHeader.split(';').some((pair) => pair.trim().startsWith(`${AUTH_COOKIE}=`));
+}
+
 export class RohlikAPI {
   private credentials: RohlikCredentials;
   private userId?: number;
   private addressId?: number;
   private sessionCookies: string = '';
+  private sessionCreatedAt: number = 0;
+  private sessionRestored: boolean = false;
+  private readonly cache?: FileCache;
   private lastRequestTime: number = 0;
   private readonly minRequestInterval: number = 100; // Minimum 100ms between requests
 
   constructor(credentials: RohlikCredentials) {
     this.credentials = credentials;
+
+    const cacheDir = process.env.ROHLIK_CACHE_DIR;
+    if (cacheDir) {
+      this.cache = new FileCache(cacheDir, credentials.username, BASE_URL);
+    }
+  }
+
+  /**
+   * Run an operation while logged in.
+   *
+   * Without ROHLIK_CACHE_DIR this logs in and out around every operation. With
+   * it, the session is stored and reused, and there is no logout because that
+   * would end the stored session.
+   */
+  private async withSession<T>(operation: () => Promise<T>): Promise<T> {
+    const reused = this.cache ? await this.restoreSession() : false;
+    if (!reused) await this.startSession();
+
+    try {
+      return await operation();
+    } finally {
+      if (this.canStoreSession()) {
+        await this.cache!.writeSession({
+          cookies: this.sessionCookies,
+          userId: this.userId!,
+          addressId: this.addressId!,
+          createdAt: this.sessionCreatedAt
+        });
+      } else {
+        await this.cache?.clearSession();
+        await this.logout();
+      }
+    }
+  }
+
+  private async restoreSession(): Promise<boolean> {
+    const session = await this.cache?.readSession();
+    if (!session || !hasAuthCookie(session.cookies)) return false;
+
+    const age = Date.now() - session.createdAt;
+    if (age < 0 || age > MAX_SESSION_AGE_MS) return false;
+
+    this.sessionCookies = session.cookies;
+    this.userId = session.userId;
+    this.addressId = session.addressId;
+    this.sessionCreatedAt = session.createdAt;
+    this.sessionRestored = true;
+    return true;
+  }
+
+  private async startSession(): Promise<void> {
+    this.sessionRestored = false;
+    this.sessionCookies = '';
+    await this.login();
+    this.sessionCreatedAt = Date.now();
+  }
+
+  // Without the auth cookie an expired session could not be detected later
+  private canStoreSession(): boolean {
+    return Boolean(this.cache && this.userId && this.addressId && hasAuthCookie(this.sessionCookies));
   }
 
   private async rateLimit(): Promise<void> {
@@ -97,6 +170,14 @@ export class RohlikAPI {
 
     // Store cookies for session management
     this.sessionCookies = mergeSetCookies(this.sessionCookies, response.headers.raw()['set-cookie'] ?? []);
+
+    // The API treats an invalid session as an anonymous visitor and removes the
+    // auth cookie instead of returning an error. Log in and repeat the request
+    // once, so the caller never sees anonymous data.
+    if (this.sessionRestored && (response.status === 401 || !hasAuthCookie(this.sessionCookies))) {
+      await this.startSession();
+      return this.makeRequest<T>(url, options);
+    }
 
     if (!response.ok) {
       throw new RohlikAPIError(`HTTP ${response.status}: ${response.statusText}`, response.status);
@@ -193,9 +274,7 @@ export class RohlikAPI {
     limit: number = 10,
     favouriteOnly: boolean = false
   ): Promise<SearchResult[]> {
-    await this.login();
-
-    try {
+    return this.withSession(async () => {
       const searchParams = new URLSearchParams({
         search: productName,
         offset: '0',
@@ -239,15 +318,11 @@ export class RohlikAPI {
         }
         return result;
       });
-    } finally {
-      await this.logout();
-    }
+    });
   }
 
   async addToCart(products: Product[]): Promise<number[]> {
-    await this.login();
-
-    try {
+    return this.withSession(async () => {
       const addedProducts: number[] = [];
 
       for (const product of products) {
@@ -272,15 +347,11 @@ export class RohlikAPI {
       }
 
       return addedProducts;
-    } finally {
-      await this.logout();
-    }
+    });
   }
 
   async getCartContent(): Promise<CartContent> {
-    await this.login();
-
-    try {
+    return this.withSession(async () => {
       const response = await this.makeRequest<any>('/services/frontend-service/v2/cart');
       const data = response.data || {};
 
@@ -298,31 +369,25 @@ export class RohlikAPI {
           brand: productData.brand || ''
         }))
       };
-    } finally {
-      await this.logout();
-    }
+    });
   }
 
   async removeFromCart(orderFieldId: string): Promise<boolean> {
-    await this.login();
-
-    try {
-      await this.makeRequest(`/services/frontend-service/v2/cart?orderFieldId=${orderFieldId}`, {
-        method: 'DELETE'
-      });
-      return true;
-    } catch (error) {
-      console.error(`Failed to remove item ${orderFieldId}:`, error);
-      return false;
-    } finally {
-      await this.logout();
-    }
+    return this.withSession(async () => {
+      try {
+        await this.makeRequest(`/services/frontend-service/v2/cart?orderFieldId=${orderFieldId}`, {
+          method: 'DELETE'
+        });
+        return true;
+      } catch (error) {
+        console.error(`Failed to remove item ${orderFieldId}:`, error);
+        return false;
+      }
+    });
   }
 
   async getShoppingList(shoppingListId: string): Promise<{ name: string; products: any[] }> {
-    await this.login();
-
-    try {
+    return this.withSession(async () => {
       const response = await this.makeRequest<any>(`/api/v1/shopping-lists/id/${shoppingListId}`);
       // Handle both wrapped and direct responses
       const listData = response.data || response;
@@ -330,15 +395,11 @@ export class RohlikAPI {
         name: listData?.name || 'Unknown List',
         products: listData?.products || []
       };
-    } finally {
-      await this.logout();
-    }
+    });
   }
 
   async getAccountData(): Promise<AccountData> {
-    await this.login();
-
-    try {
+    return this.withSession(async () => {
       const result: AccountData = {};
       
       // Define endpoints similar to the Python implementation
@@ -404,96 +465,64 @@ export class RohlikAPI {
       }
 
       return result;
-    } finally {
-      await this.logout();
-    }
+    });
   }
 
   async getOrderHistory(limit: number = 50): Promise<any> {
-    await this.login();
-
-    try {
+    return this.withSession(async () => {
       const response = await this.makeRequest<any>(`/api/v3/orders/delivered?offset=0&limit=${limit}`);
       return response.data || response;
-    } finally {
-      await this.logout();
-    }
+    });
   }
 
   async getDeliveryInfo(): Promise<any> {
-    await this.login();
-
-    try {
+    return this.withSession(async () => {
       const response = await this.makeRequest<any>('/services/frontend-service/first-delivery?reasonableDeliveryTime=true');
       return response.data || response;
-    } finally {
-      await this.logout();
-    }
+    });
   }
 
   async getUpcomingOrders(): Promise<any> {
-    await this.login();
-
-    try {
+    return this.withSession(async () => {
       const response = await this.makeRequest<any>('/api/v3/orders/upcoming');
       return response.data || response;
-    } finally {
-      await this.logout();
-    }
+    });
   }
 
   async getPremiumInfo(): Promise<any> {
-    await this.login();
-
-    try {
+    return this.withSession(async () => {
       const response = await this.makeRequest<any>('/services/frontend-service/premium/profile');
       return response.data || response;
-    } finally {
-      await this.logout();
-    }
+    });
   }
 
   async getDeliverySlots(): Promise<any> {
-    await this.login();
-
-    try {
+    return this.withSession(async () => {
       if (this.userId && this.addressId) {
         const response = await this.makeRequest<any>(`/services/frontend-service/timeslots-api/0?userId=${this.userId}&addressId=${this.addressId}&reasonableDeliveryTime=true`);
         return response.data || response;
       } else {
         throw new RohlikAPIError('User ID or Address ID not available');
       }
-    } finally {
-      await this.logout();
-    }
+    });
   }
 
   async getAnnouncements(): Promise<any> {
-    await this.login();
-
-    try {
+    return this.withSession(async () => {
       const response = await this.makeRequest<any>('/services/frontend-service/announcements/top');
       return response.data || response;
-    } finally {
-      await this.logout();
-    }
+    });
   }
 
   async getReusableBagsInfo(): Promise<any> {
-    await this.login();
-
-    try {
+    return this.withSession(async () => {
       const response = await this.makeRequest<any>('/api/v1/reusable-bags/user-info');
       return response.data || response;
-    } finally {
-      await this.logout();
-    }
+    });
   }
 
   async getSalesCategories(): Promise<{ id: number; name: string; slug: string }[]> {
-    await this.login();
-
-    try {
+    return this.withSession(async () => {
       // Get subcategory IDs
       const subResponse = await this.makeRequest<any>('/api/v1/categories/sales/subcategories');
       const subData = subResponse as any;
@@ -518,9 +547,7 @@ export class RohlikAPI {
         name: c.name,
         slug: c.slug
       }));
-    } finally {
-      await this.logout();
-    }
+    });
   }
 
   async getDiscountedProducts(
@@ -530,9 +557,7 @@ export class RohlikAPI {
     size: number = 14,
     sort: string = 'recommended'
   ): Promise<any[]> {
-    await this.login();
-
-    try {
+    return this.withSession(async () => {
       // Step 1: Get product IDs for the sales category
       const categoryPath = categoryId ? `/${categoryId}` : '';
       const listParams = new URLSearchParams({
@@ -566,19 +591,22 @@ export class RohlikAPI {
       );
 
       return Array.isArray(cardResponse) ? cardResponse : [];
-    } finally {
-      await this.logout();
-    }
+    });
   }
 
   async getOrderDetail(orderId: string): Promise<any> {
-    await this.login();
+    const cached = await this.cache?.readOrder(orderId);
+    if (cached) return cached;
 
-    try {
+    const order = await this.withSession(async () => {
       const response = await this.makeRequest<any>(`/api/v3/orders/${orderId}`);
-      return response.data || response;
-    } finally {
-      await this.logout();
+      return (response.data || response) as any;
+    });
+
+    // Only delivered orders are final
+    if (order?.state === 'DELIVERED' && order.items?.length > 0) {
+      await this.cache?.writeOrder(orderId, order);
     }
+    return order;
   }
 }
