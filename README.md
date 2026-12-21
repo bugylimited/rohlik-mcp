@@ -211,6 +211,27 @@ By default, the server logs in and out for every API operation. To reuse the log
 
 This greatly reduces the number of requests made by `get_frequent_items` and `get_meal_suggestions`. The directory contains a valid session cookie and your order details, so keep it private. Delete it to clear the cache.
 
+### Docker
+
+Every push to `main` publishes an image that serves the MCP server as streamable HTTP on port 8000 at `/mcp`:
+
+```yaml
+services:
+  rohlik-mcp:
+    image: ghcr.io/bugylimited/rohlik-mcp:latest
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - rohlik-cache:/data
+
+volumes:
+  rohlik-cache:
+```
+
+The endpoint has no authentication. Anyone who can reach it can read your orders and change your cart, so do not expose the port directly to the internet.
+
 ### Testing with MCP Inspector
 
 You can test the MCP server using the official MCP Inspector (https://modelcontextprotocol.io/legacy/tools/inspector):
