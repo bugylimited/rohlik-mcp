@@ -8,6 +8,8 @@ This is a Model Context Protocol (MCP) server for Rohlik Group's online grocery 
 src/
 ├── index.ts              # Main server entry point
 ├── rohlik-api.ts         # API client with all HTTP calls
+├── cache.ts              # Optional file cache (session, delivered orders)
+├── order-fields.ts       # Field access for order API responses
 ├── types.ts              # TypeScript type definitions
 └── tools/                # Individual MCP tools
     ├── search-products.ts
@@ -40,6 +42,7 @@ tests/
 - `ROHLIK_PASSWORD` - User password (required)
 - `ROHLIK_BASE_URL` - Service URL (optional, defaults to rohlik.cz)
 - `ROHLIK_DEBUG` - Enable debug logging (optional, set to "true")
+- `ROHLIK_CACHE_DIR` - Directory for the session and delivered orders cache (optional, no caching if unset)
 
 ## Available Tools (17 total)
 **Smart Shopping:** get_meal_suggestions, get_frequent_items, get_shopping_scenarios
@@ -51,7 +54,7 @@ tests/
 
 ## Key Implementation Details
 - Each tool is in separate file for modularity
-- API client handles authentication (login/logout per request)
+- API client handles authentication (login/logout per request, or a stored session if `ROHLIK_CACHE_DIR` is set)
 - All endpoints use reverse-engineered Rohlik Group APIs
 - Session management via cookies
 - Error handling with typed exceptions

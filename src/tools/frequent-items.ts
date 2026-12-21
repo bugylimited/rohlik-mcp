@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { RohlikAPI } from "../rohlik-api.js";
+import { getItemQuantity, getItemUnitPrice, getOrderDate } from "../order-fields.js";
+import { getCurrency } from "../locale.js";
 
 interface ProductFrequency {
   productId: string;
@@ -69,11 +71,12 @@ export function createFrequentItemsTool(createRohlikAPI: () => RohlikAPI) {
 
             processedOrders++;
             const products = orderDetail.products || orderDetail.items || [];
-            const orderDate = orderDetail.deliveredAt || orderDetail.createdAt;
+            const orderDate = getOrderDate(orderDetail);
 
             for (const product of products) {
               const productId = product.productId || product.id;
               const productName = product.productName || product.name;
+              const unitPrice = getItemUnitPrice(product);
 
               if (!productId || !productName) continue;
 
@@ -89,12 +92,12 @@ export function createFrequentItemsTool(createRohlikAPI: () => RohlikAPI) {
               if (productMap.has(key)) {
                 const existing = productMap.get(key)!;
                 existing.frequency++;
-                existing.totalQuantity += (product.quantity || 1);
+                existing.totalQuantity += getItemQuantity(product);
 
                 // Update average price
-                if (product.price) {
+                if (unitPrice) {
                   const currentAvg = existing.averagePrice || 0;
-                  existing.averagePrice = (currentAvg * (existing.frequency - 1) + product.price) / existing.frequency;
+                  existing.averagePrice = (currentAvg * (existing.frequency - 1) + unitPrice) / existing.frequency;
                 }
 
                 // Update last order date if newer
@@ -107,9 +110,9 @@ export function createFrequentItemsTool(createRohlikAPI: () => RohlikAPI) {
                   productName,
                   brand: product.brand || '',
                   frequency: 1,
-                  totalQuantity: product.quantity || 1,
+                  totalQuantity: getItemQuantity(product),
                   lastOrderDate: orderDate,
-                  averagePrice: product.price || 0,
+                  averagePrice: unitPrice || 0,
                   category: categoryName,
                   categoryId: categoryId
                 });
@@ -163,7 +166,7 @@ export function createFrequentItemsTool(createRohlikAPI: () => RohlikAPI) {
         // Step 5: Format output
         const formatItem = (item: ProductFrequency, index: number, showCategory: boolean = false): string => {
           const brand = item.brand ? ` (${item.brand})` : '';
-          const avgPrice = item.averagePrice ? `${item.averagePrice.toFixed(2)} Kč` : 'N/A';
+          const avgPrice = item.averagePrice ? `${item.averagePrice.toFixed(2)} ${getCurrency()}` : 'N/A';
           const lastOrder = item.lastOrderDate ? new Date(item.lastOrderDate).toLocaleDateString() : 'N/A';
           const category = showCategory && item.category ? ` • ${item.category}` : '';
 

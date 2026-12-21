@@ -125,7 +125,7 @@ describe('frequent-items: data transformation', () => {
 
       const text = result.content[0].text;
       // Average should be (20 + 24) / 2 = 22.00
-      expect(text).toContain('22.00 Kč');
+      expect(text).toContain('22.00 CZK');
     });
 
     it('should handle missing prices gracefully', async () => {

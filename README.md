@@ -201,6 +201,16 @@ If you're experiencing authentication issues, enable debug mode to see detailed 
 
 Debug logs will appear in `~/Library/Logs/Claude/mcp-server-rohlik-local.log` (macOS) or `%APPDATA%/Claude/logs/mcp-server-rohlik-local.log` (Windows).
 
+### Caching
+
+By default, the server logs in and out for every API operation. To reuse the login session and keep delivered orders on disk, set `ROHLIK_CACHE_DIR` to a writable directory:
+
+```json
+"ROHLIK_CACHE_DIR": "/path/to/cache"
+```
+
+This greatly reduces the number of requests made by `get_frequent_items` and `get_meal_suggestions`. The directory contains a valid session cookie and your order details, so keep it private. Delete it to clear the cache.
+
 ### Testing with MCP Inspector
 
 You can test the MCP server using the official MCP Inspector (https://modelcontextprotocol.io/legacy/tools/inspector):
@@ -262,6 +272,7 @@ For your config file, instead of `%APPDATA%/Claude/claude_desktop_config.json` u
 - API rate limiting
 
 **Solutions:**
+- Set `ROHLIK_CACHE_DIR` to reuse the session and cache delivered orders (see [Caching](#caching))
 - For smart shopping: reduce number of orders analyzed (try 10 instead of default 20)
 - Use fewer requests or add delays between bulk operations
 - Check your network connection
